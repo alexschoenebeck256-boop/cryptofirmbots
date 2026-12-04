@@ -7,9 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from cryptofirmbots.engine import run_backtest
-from cryptofirmbots.market import MarketDataError, fetch_public_btc, sample_candles
-from cryptofirmbots.memory import append_log, load_state, save_state
+from cryptofirmbots.market import MarketDataError
 from cryptofirmbots.server import Desk, serve
 
 LIVE_DISABLED = (
@@ -36,32 +34,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "live":
         print(LIVE_DISABLED, file=sys.stderr)
         return 2
+    desk = Desk(root)
     if args.command == "backtest":
-        summary = run_backtest(sample_candles())
-        state = load_state(root)
-        state["last_backtest"] = summary
-        save_state(root, state)
-        append_log(
-            root,
-            "backtest equity={equity:.2f} closed={closed_trades}".format(**summary),
-        )
-        print(json.dumps(summary, indent=2))
+        print(json.dumps(desk.run_backtest(), indent=2))
         return 0
     if args.command == "paper":
-        cycle = Desk(root).run_paper()
-        print(json.dumps(cycle, indent=2))
+        print(json.dumps(desk.run_paper(), indent=2))
         return 0
     if args.command == "quote":
         try:
-            quote = fetch_public_btc()
+            quote = desk.refresh_quote()
         except MarketDataError as exc:
             print(str(exc), file=sys.stderr)
             return 1
-        state = load_state(root)
-        state["last_quote"] = quote
-        state["last_error"] = None
-        save_state(root, state)
-        append_log(root, "quote source={source} price={price:.2f}".format(**quote))
         print(json.dumps(quote, indent=2))
         return 0
     if args.command == "serve":

@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -15,7 +19,7 @@ from pathlib import Path
 from cryptofirmbots.__main__ import main
 from cryptofirmbots.engine import run_backtest, run_paper_cycle
 from cryptofirmbots.market import MarketDataError, fetch_public_btc, flat_candles, sample_candles
-from cryptofirmbots.memory import load_state, new_state, read_log_tail
+from cryptofirmbots.memory import exclusive_state, load_state, new_state, read_log_tail
 from cryptofirmbots.risk import DEFAULT_LIMITS, Limits, position_quantity, stop_price
 from cryptofirmbots.server import Desk, DeskServer, _handler
 from cryptofirmbots.strategy import decide
@@ -144,6 +148,59 @@ class QuoteTests(unittest.TestCase):
 
         with self.assertRaises(MarketDataError):
             fetch_public_btc(urlopen=urlopen, timeout=1)
+
+
+class StateLockTests(unittest.TestCase):
+    def test_quote_keeps_a_paper_cycle_that_lands_during_the_fetch(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            desk = Desk(root)
+
+            def fetch_during_paper() -> dict:
+                desk.run_paper()
+                return {
+                    "source": "coinbase",
+                    "symbol": "BTC-USD",
+                    "price": 50000.0,
+                    "as_of": "2026-12-04T00:00:00Z",
+                }
+
+            quote = desk.refresh_quote(fetch=fetch_during_paper)
+            state = load_state(root)
+            self.assertEqual(quote["price"], 50000.0)
+            self.assertEqual(len(state["cycles"]), 1)
+            self.assertIsNotNone(state["position"])
+            self.assertEqual(state["last_quote"]["source"], "coinbase")
+
+    def test_lock_blocks_another_process_until_released(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            marker = root / "released"
+            script = (
+                "from pathlib import Path\n"
+                "import os\n"
+                "from cryptofirmbots.memory import exclusive_state\n"
+                "root = Path(os.environ['DESK_ROOT'])\n"
+                "with exclusive_state(root):\n"
+                "    Path(os.environ['DESK_MARKER']).write_text('in')\n"
+            )
+            env = os.environ.copy()
+            env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+            env["DESK_ROOT"] = str(root)
+            env["DESK_MARKER"] = str(marker)
+            with exclusive_state(root):
+                process = subprocess.Popen(
+                    [sys.executable, "-c", script],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                time.sleep(0.4)
+                self.assertFalse(marker.exists())
+                self.assertIsNone(process.poll())
+            process.wait(timeout=5)
+            self.assertEqual(process.returncode, 0)
+            self.assertEqual(marker.read_text(), "in")
 
 
 class CommandTests(unittest.TestCase):

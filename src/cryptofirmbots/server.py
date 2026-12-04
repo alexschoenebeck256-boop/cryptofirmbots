@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 from cryptofirmbots.engine import mark_equity, run_backtest, run_paper_cycle
 from cryptofirmbots.market import MarketDataError, fetch_public_btc, sample_candles
-from cryptofirmbots.memory import append_log, load_state, read_log_tail, save_state
+from cryptofirmbots.memory import append_log, exclusive_state, load_state, read_log_tail, save_state
 from cryptofirmbots.risk import DEFAULT_LIMITS
 
 
@@ -21,50 +21,55 @@ class Desk:
         self.lock = threading.Lock()
 
     def run_paper(self) -> dict:
-        candles = sample_candles()
-        state = load_state(self.root)
-        run_paper_cycle(state, candles)
-        state["last_error"] = None
-        save_state(self.root, state)
-        cycle = state["cycles"][-1]
-        append_log(
-            self.root,
-            "paper action={action} reason={reason} price={price:.4f} equity={equity:.2f}".format(
-                **cycle
-            ),
-        )
-        return cycle
+        with exclusive_state(self.root):
+            candles = sample_candles()
+            state = load_state(self.root)
+            run_paper_cycle(state, candles)
+            state["last_error"] = None
+            save_state(self.root, state)
+            cycle = state["cycles"][-1]
+            append_log(
+                self.root,
+                "paper action={action} reason={reason} price={price:.4f} equity={equity:.2f}".format(
+                    **cycle
+                ),
+            )
+            return cycle
 
     def run_backtest(self) -> dict:
         summary = run_backtest(sample_candles())
-        state = load_state(self.root)
-        state["last_backtest"] = summary
-        state["last_error"] = None
-        save_state(self.root, state)
-        append_log(
-            self.root,
-            "backtest equity={equity:.2f} max_drawdown={max_drawdown:.4f} closed={closed_trades}".format(
-                **summary
-            ),
-        )
+        with exclusive_state(self.root):
+            state = load_state(self.root)
+            state["last_backtest"] = summary
+            state["last_error"] = None
+            save_state(self.root, state)
+            append_log(
+                self.root,
+                "backtest equity={equity:.2f} max_drawdown={max_drawdown:.4f} closed={closed_trades}".format(
+                    **summary
+                ),
+            )
         return summary
 
-    def refresh_quote(self) -> dict:
-        state = load_state(self.root)
+    def refresh_quote(self, fetch=fetch_public_btc) -> dict:
         try:
-            quote = fetch_public_btc()
+            quote = fetch()
         except MarketDataError as exc:
-            state["last_error"] = str(exc)
-            save_state(self.root, state)
-            append_log(self.root, f"quote error={exc}")
+            with exclusive_state(self.root):
+                state = load_state(self.root)
+                state["last_error"] = str(exc)
+                save_state(self.root, state)
+                append_log(self.root, f"quote error={exc}")
             raise
-        state["last_quote"] = quote
-        state["last_error"] = None
-        save_state(self.root, state)
-        append_log(
-            self.root,
-            "quote source={source} symbol={symbol} price={price:.2f}".format(**quote),
-        )
+        with exclusive_state(self.root):
+            state = load_state(self.root)
+            state["last_quote"] = quote
+            state["last_error"] = None
+            save_state(self.root, state)
+            append_log(
+                self.root,
+                "quote source={source} symbol={symbol} price={price:.2f}".format(**quote),
+            )
         return quote
 
 

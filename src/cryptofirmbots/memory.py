@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -33,6 +36,23 @@ def log_path(root: Path) -> Path:
     return root / "var" / "ops.log"
 
 
+def lock_path(root: Path) -> Path:
+    return root / "var" / "memory.lock"
+
+
+@contextmanager
+def exclusive_state(root: Path):
+    """Cross-process lock around a full load, modify, and save."""
+    path = lock_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 def load_state(root: Path, limits: Limits = DEFAULT_LIMITS) -> dict:
     path = memory_path(root)
     if not path.exists():
@@ -47,7 +67,7 @@ def load_state(root: Path, limits: Limits = DEFAULT_LIMITS) -> dict:
 def save_state(root: Path, state: dict) -> None:
     path = memory_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".json.tmp")
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     temporary.write_text(json.dumps(state, indent=2) + "\n")
     temporary.replace(path)
 
